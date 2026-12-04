@@ -1,0 +1,813 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>3D 分子結構檢視器</title>
+  <!-- Tailwind CSS & Lucide Icons -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <!-- NGL Viewer WebGL 引擎 -->
+  <script src="https://cdn.jsdelivr.net/npm/ngl@2.0.0-dev.37/dist/ngl.js"></script>
+
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Noto+Sans+TC:wght@400;500;700&display=swap');
+
+    :root {
+      --vmd-bg: #0b0f19;
+      --vmd-panel: rgba(18, 24, 38, 0.94);
+      --vmd-border: rgba(56, 189, 248, 0.28);
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: var(--vmd-bg);
+      color: #e2e8f0;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+      font-family: 'Noto Sans TC', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    .font-mono-vmd {
+      font-family: 'JetBrains Mono', monospace;
+    }
+
+    .vmd-panel {
+      background: var(--vmd-panel);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid var(--vmd-border);
+      box-shadow: 0 10px 30px 0 rgba(0, 0, 0, 0.55);
+    }
+
+    option {
+      background-color: #1e293b;
+      color: #f1f5f9;
+    }
+  </style>
+</head>
+<body class="w-screen h-screen relative bg-[#0b0f19]">
+
+  <!-- 3D 渲染視窗 -->
+  <div id="viewport" class="w-full h-full absolute inset-0 cursor-grab active:cursor-grabbing"></div>
+
+  <!-- 頂部結構選單與功能鍵 -->
+  <header class="absolute top-3 left-3 right-3 z-20 flex items-center justify-between gap-2 pointer-events-none">
+    <!-- 左側檔案選單 -->
+    <div class="vmd-panel rounded-xl px-3 py-1.5 flex items-center space-x-2 pointer-events-auto shadow-lg max-w-sm w-full min-w-0">
+      <i data-lucide="file" class="w-4 h-4 text-cyan-400 shrink-0"></i>
+      <select id="file-selector" class="bg-slate-800 border border-slate-700 text-cyan-200 text-xs rounded-lg px-2 py-1 w-full truncate focus:outline-none focus:border-cyan-400 cursor-pointer">
+        <option value="" disabled selected>搜尋結構檔案中...</option>
+      </select>
+    </div>
+
+    <!-- 右側樣式與重設視角按鈕 -->
+    <div class="flex items-center space-x-1.5 pointer-events-auto shrink-0">
+      <button id="btn-toggle-rep" title="樣式與配色" class="vmd-panel hover:bg-slate-800 text-slate-300 hover:text-cyan-300 p-2 sm:px-3 sm:py-2 rounded-xl text-xs font-medium flex items-center space-x-1.5 transition shadow-lg">
+        <i data-lucide="palette" class="w-4 h-4"></i>
+        <span class="hidden sm:inline">樣式</span>
+      </button>
+
+      <button id="btn-reset-view" title="重設整體視角 (R)" class="vmd-panel hover:bg-slate-800 text-slate-300 hover:text-white p-2 rounded-xl text-xs transition shadow-lg shrink-0">
+        <i data-lucide="maximize" class="w-4 h-4"></i>
+      </button>
+    </div>
+  </header>
+
+  <!-- 樣式設定面板 -->
+  <div id="rep-modal" class="hidden absolute top-14 right-3 z-30 w-80 max-w-[calc(100vw-1.5rem)] vmd-panel rounded-2xl p-3.5 sm:p-4 shadow-2xl transition-all">
+    <div class="flex items-center justify-between pb-2.5 border-b border-slate-700/60 mb-2.5">
+      <div class="flex items-center space-x-2">
+        <i data-lucide="sliders" class="w-4 h-4 text-cyan-400"></i>
+        <h3 class="text-xs sm:text-sm font-semibold text-slate-100">分子樣式設定</h3>
+      </div>
+      <button id="btn-close-rep" class="text-slate-400 hover:text-white">
+        <i data-lucide="x" class="w-4 h-4"></i>
+      </button>
+    </div>
+
+    <!-- 蛋白質樣式與配色 -->
+    <div class="p-2.5 bg-slate-900/60 rounded-xl border border-slate-800">
+      <div class="text-xs font-mono-vmd text-cyan-400 font-bold mb-1.5">蛋白質 (Protein)</div>
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">樣式</label>
+          <select id="protein-style-select" class="w-full bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-lg px-2 py-1 focus:outline-none">
+            <option value="cartoon" selected>Cartoon 卡通</option>
+            <option value="licorice">Licorice 棒狀</option>
+            <option value="surface">Surface 表面</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-[11px] text-slate-400 mb-1">顏色</label>
+          <select id="protein-color-select" class="w-full bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-lg px-2 py-1 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed">
+            <option value="pymol_ss" selected>二級結構（Helix 紅 / Sheet 黃 / Loop 綠）</option>
+            <option value="element">Element CPK</option>
+            <option value="residueindex">漸層彩虹 (Rainbow)</option>
+            <option value="#38bdf8">青藍 (Cyan)</option>
+            <option value="#ef4444">紅色 (Red)</option>
+            <option value="#22c55e">綠色 (Green)</option>
+            <option value="#eab308">黃色 (Yellow)</option>
+          </select>
+        </div>
+
+        <!-- Surface 專屬說明與透明度滑桿 (僅在選擇 Surface 時顯示) -->
+        <div id="surface-options-row" class="hidden col-span-2 pt-1.5 border-t border-slate-800/80 space-y-2">
+          <div class="flex items-center justify-between bg-slate-950/70 px-2 py-1.5 rounded-lg border border-slate-800">
+            <span class="text-[11px] text-slate-300">PyMOL 靜電勢表面</span>
+            <div class="flex items-center space-x-1.5 text-[10px] font-mono-vmd">
+              <span class="text-red-400 font-bold">- 負</span>
+              <span class="w-12 h-2 rounded-sm inline-block" style="background: linear-gradient(90deg, #ff0000 0%, #ffffff 50%, #0000ff 100%);"></span>
+              <span class="text-blue-400 font-bold">+ 正</span>
+            </div>
+          </div>
+
+          <div>
+            <div class="flex items-center justify-between text-[11px] text-slate-400 mb-1">
+              <span>表面不透明度 (100% 最接近 PyMOL)</span>
+              <span id="surface-opacity-val" class="font-mono-vmd text-cyan-300">100%</span>
+            </div>
+            <input id="surface-opacity-slider" type="range" min="0.2" max="1" step="0.05" value="1.0" class="w-full h-1.5 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-cyan-400">
+          </div>
+        </div>
+
+        <div id="ss-options-row" class="col-span-2 pt-1 border-t border-slate-800/80">
+          <label class="block text-[11px] text-slate-400 mb-1">二級結構判定</label>
+          <select id="ss-mode-select" class="w-full bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-lg px-2 py-1 focus:outline-none">
+            <option value="dssp" selected>重新計算 (Kabsch-Sander DSSP)</option>
+            <option value="file">使用檔案原本判定</option>
+          </select>
+          <label class="flex items-center gap-1.5 mt-2 text-[11px] text-slate-300 cursor-pointer">
+            <input type="checkbox" id="arrow-toggle" checked class="accent-cyan-400"> β 股末端顯示箭頭
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <!-- 小分子狀態提示 -->
+    <div class="mt-2.5 px-2.5 py-2 bg-slate-900/40 rounded-xl border border-slate-800/80 flex items-center justify-between text-[11px]">
+      <span class="text-slate-400">小分子 (Compound / Ligand)</span>
+      <span class="font-mono-vmd text-emerald-400 font-semibold">固定 Stick (PyMOL 綠碳)</span>
+    </div>
+  </div>
+
+  <!-- 讀取狀態遮罩 -->
+  <div id="loading-overlay" class="absolute inset-0 z-50 bg-black/60 backdrop-blur-sm flex flex-col items-center justify-center transition-opacity duration-200 pointer-events-none">
+    <div class="bg-slate-900 border border-cyan-500/40 rounded-2xl p-5 flex flex-col items-center space-y-2.5 shadow-2xl">
+      <div class="w-8 h-8 border-3 border-cyan-500/30 border-t-cyan-400 rounded-full animate-spin"></div>
+      <div class="text-xs font-mono-vmd text-cyan-300 font-bold" id="loading-text">載入結構中...</div>
+    </div>
+  </div>
+
+  <script>
+    const appState = {
+      stage: null,
+      component: null,
+      protStyle: 'cartoon',
+      protColor: 'pymol_ss',
+      surfaceOpacity: 1.0,
+      ssMode: 'dssp',
+      arrowsOn: true,
+      origSS: null,
+      ssSchemeIds: null,
+      ligandSchemeId: null,
+      strandT: new Map(),
+      atomElectrostaticColor: new Map()
+    };
+
+    lucide.createIcons();
+
+    const dom = {
+      fileSelector: document.getElementById('file-selector'),
+      loadingOverlay: document.getElementById('loading-overlay'),
+      loadingText: document.getElementById('loading-text'),
+      btnResetView: document.getElementById('btn-reset-view'),
+      btnToggleRep: document.getElementById('btn-toggle-rep'),
+      repModal: document.getElementById('rep-modal'),
+      btnCloseRep: document.getElementById('btn-close-rep'),
+      proteinStyleSelect: document.getElementById('protein-style-select'),
+      proteinColorSelect: document.getElementById('protein-color-select'),
+      surfaceOptionsRow: document.getElementById('surface-options-row'),
+      surfaceOpacitySlider: document.getElementById('surface-opacity-slider'),
+      surfaceOpacityVal: document.getElementById('surface-opacity-val'),
+      ssOptionsRow: document.getElementById('ss-options-row'),
+      ssModeSelect: document.getElementById('ss-mode-select'),
+      arrowToggle: document.getElementById('arrow-toggle')
+    };
+
+    function showLoading(text) {
+      dom.loadingText.textContent = text;
+      dom.loadingOverlay.classList.remove('opacity-0', 'pointer-events-none');
+    }
+
+    function hideLoading() {
+      dom.loadingOverlay.classList.add('opacity-0', 'pointer-events-none');
+    }
+
+    function getColorParams(colorVal) {
+      if (!colorVal) return { color: '#38bdf8' };
+      if (colorVal.startsWith('#')) return { color: colorVal };
+      if (appState.ssSchemeIds && appState.ssSchemeIds[colorVal]) {
+        return { colorScheme: appState.ssSchemeIds[colorVal] };
+      }
+      return { colorScheme: colorVal };
+    }
+
+    // PyMOL 風格二級結構、表面電荷與小分子亮綠碳配色方案
+    function registerCustomColorSchemes() {
+      const rgb = c => [(c >> 16) & 255, (c >> 8) & 255, c & 255];
+      const toInt = v => (Math.round(v[0]) << 16) | (Math.round(v[1]) << 8) | Math.round(v[2]);
+
+      const makeSS = (helix, sheet, loop) => {
+        const light = rgb(sheet).map(v => v + (255 - v) * 0.65);
+        const dark = rgb(sheet).map(v => v * 0.78);
+        return function () {
+          this.atomColor = function (atom) {
+            const ss = atom.sstruc;
+            if (ss === 'h' || ss === 'g' || ss === 'i') return helix;
+            if (ss === 'e' || ss === 'b') {
+              const t = appState.arrowsOn ? undefined : appState.strandT.get(atom.residueIndex);
+              if (t === undefined) return sheet;
+              return toInt(light.map((l, k) => l + (dark[k] - l) * t));
+            }
+            return loop;
+          };
+        };
+      };
+
+      // PyMOL 紅-白-藍 靜電電荷配色方案（含口袋凹槽 AO 陰影）
+      const pymolElectrostatic = function () {
+        this.atomColor = function (atom) {
+          const c = appState.atomElectrostaticColor.get(atom.index);
+          return c !== undefined ? c : 0xFFFFFF;
+        };
+      };
+
+      // PyMOL 預設小分子配色：碳原子為鮮明綠色 (#22e042)，其餘維持標準 CPK
+      const pymolLigand = function () {
+        this.atomColor = function (atom) {
+          const el = (atom.element || '').trim().toUpperCase();
+          if (el === 'C') return 0x22e042;
+          if (el === 'N') return 0x2563eb;
+          if (el === 'O') return 0xff2222;
+          if (el === 'S') return 0xfacc15;
+          if (el === 'P') return 0xf97316;
+          if (el === 'F' || el === 'CL') return 0x10b981;
+          if (el === 'BR') return 0x991b1b;
+          if (el === 'I') return 0x7e22ce;
+          return 0xffffff;
+        };
+      };
+
+      appState.ssSchemeIds = {
+        pymol_ss: NGL.ColormakerRegistry.addScheme(makeSS(0xFF0000, 0xFFFF00, 0x00E000), 'pymol_ss'),
+        pymol_elec: NGL.ColormakerRegistry.addScheme(pymolElectrostatic, 'pymol_elec')
+      };
+      appState.ligandSchemeId = NGL.ColormakerRegistry.addScheme(pymolLigand, 'pymol_ligand');
+    }
+
+    // 計算每個原子的局域靜電勢 + 凹槽陰影 (AO)，高度還原 PyMOL 真空靜電表面質感
+    function computeElectrostaticSurfaceColors(structure) {
+      const colorMap = new Map();
+      const sources = [];
+      const atoms = [];
+
+      structure.eachAtom(a => {
+        if (!a.isProtein()) return;
+        const rn = (a.resname || '').trim().toUpperCase();
+        const an = (a.atomname || '').trim().toUpperCase();
+        const el = (a.element || '').trim().toUpperCase();
+        if (el === 'H') return;
+
+        atoms.push({ idx: a.index, x: a.x, y: a.y, z: a.z });
+
+        // 指派部分電荷（貼近 PyMOL vacuum electrostatics 的電荷權重）
+        let q = 0;
+        if (rn === 'ARG') {
+          if (an === 'NH1' || an === 'NH2') q = 0.55;
+          else if (an === 'NE') q = 0.35;
+          else if (an === 'CZ') q = 0.25;
+        } else if (rn === 'LYS') {
+          if (an === 'NZ') q = 1.15;
+          else if (an === 'CE') q = 0.2;
+        } else if (rn === 'HIP') {
+          if (an === 'ND1' || an === 'NE2') q = 0.6;
+        } else if (rn === 'HIS' || rn === 'HID' || rn === 'HIE') {
+          if (an === 'ND1' || an === 'NE2') q = 0.22;
+        } else if (rn === 'ASP') {
+          if (an === 'OD1' || an === 'OD2') q = -0.65;
+          else if (an === 'CG') q = -0.2;
+        } else if (rn === 'GLU') {
+          if (an === 'OE1' || an === 'OE2') q = -0.65;
+          else if (an === 'CD') q = -0.2;
+        } else if (rn === 'CYM') {
+          if (an === 'SG') q = -0.9;
+        } else if (rn === 'GLN' || rn === 'ASN') {
+          if (an === 'OE1' || an === 'OD1') q = -0.28;
+          else if (an === 'NE2' || an === 'ND2') q = 0.28;
+        } else if (rn === 'SER' || rn === 'THR' || rn === 'TYR') {
+          if (an === 'OG' || an === 'OG1' || an === 'OH') q = -0.22;
+        } else if (an === 'O' || an === 'OXT') {
+          q = an === 'OXT' ? -0.75 : -0.24;
+        } else if (an === 'N') {
+          q = 0.22;
+        }
+
+        if (q !== 0) {
+          sources.push({ x: a.x, y: a.y, z: a.z, q });
+        }
+      });
+
+      const cutoff = 12.0;
+      const cutoffSq = cutoff * cutoff;
+      const aoRadiusSq = 6.5 * 6.5;
+      const scaleFactor = 1.85; // 提高飽和高對比度（深藍/深紅/亮白）
+
+      for (let i = 0; i < atoms.length; i++) {
+        const at = atoms[i];
+        let pot = 0;
+
+        // 1. 計算靜電勢
+        for (let j = 0; j < sources.length; j++) {
+          const s = sources[j];
+          const dx = at.x - s.x;
+          const dy = at.y - s.y;
+          const dz = at.z - s.z;
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 < cutoffSq) {
+            const d = Math.sqrt(d2) + 0.95;
+            pot += s.q / d;
+          }
+        }
+
+        // 2. 計算局部重原子擁擠度（模擬 PyMOL 口袋/溝槽陰影 Ambient Occlusion）
+        let neighbors = 0;
+        for (let k = 0; k < atoms.length; k++) {
+          const other = atoms[k];
+          const dx = at.x - other.x;
+          const dy = at.y - other.y;
+          const dz = at.z - other.z;
+          if (dx * dx + dy * dy + dz * dz < aoRadiusSq) {
+            neighbors++;
+          }
+        }
+        // 鄰近原子越多（位於口袋深處），遮蔽陰影越深（亮度係數 0.62 ~ 1.0）
+        const occlusion = Math.min(1.0, Math.max(0.0, (neighbors - 18) / 42));
+        const shade = 1.0 - occlusion * 0.36;
+
+        // 3. 映射至 PyMOL 高飽和度 紅 (#FF0000) <-> 白 (#FFFFFF) <-> 藍 (#0000FF)
+        const raw = pot * scaleFactor;
+        const v = Math.tanh(raw * 0.85); // 平滑過渡且高電荷區飽和
+
+        let r, g, b;
+        if (v < 0) {
+          const t = -v;
+          r = 255;
+          g = Math.round(255 * (1 - t));
+          b = Math.round(255 * (1 - t));
+        } else {
+          const t = v;
+          r = Math.round(255 * (1 - t));
+          g = Math.round(255 * (1 - t * 0.92));
+          b = 255;
+        }
+
+        // 套用口袋立體陰影
+        r = Math.round(r * shade);
+        g = Math.round(g * shade);
+        b = Math.round(b * shade);
+
+        colorMap.set(at.idx, (r << 16) | (g << 8) | b);
+      }
+
+      appState.atomElectrostaticColor = colorMap;
+    }
+
+    function computeStrandEnds() {
+      if (!appState.component) return;
+      const st = appState.component.structure;
+      const map = new Map();
+      let run = [];
+      let prevChain = -1, prevIdx = -2;
+      const flush = () => {
+        if (run.length >= 2) run.forEach((idx, k) => map.set(idx, k / (run.length - 1)));
+        run = [];
+      };
+      st.eachResidue(r => {
+        if (!r.isProtein()) return;
+        const isE = (r.sstruc === 'e' || r.sstruc === 'b');
+        const cont = r.chainIndex === prevChain && r.index === prevIdx + 1;
+        if (!isE || !cont) flush();
+        if (isE) run.push(r.index);
+        prevChain = r.chainIndex;
+        prevIdx = r.index;
+      });
+      flush();
+      appState.strandT = map;
+    }
+
+    // β-sheet 末端立體箭頭修補
+    function installArrowPatch() {
+      try {
+        const Cart = NGL.RepresentationRegistry.get('cartoon');
+        if (!Cart || Cart.prototype.__arrowPatched) return;
+        const origGetSpline = Cart.prototype.getSpline;
+        Cart.prototype.getSpline = function (polymer) {
+          const spline = origGetSpline.call(this, polymer);
+          const origSize = spline.getSubdividedSize;
+          spline.getSubdividedSize = function (params) {
+            const out = origSize.call(this, params);
+            if (!appState.arrowsOn || !polymer.isProtein()) return out;
+            try {
+              const size = out.size, m = this.subdiv, n = polymer.residueCount;
+              const st = polymer.structure, rp = st.getResidueProxy();
+              const HEAD = 1.8;
+              let runStart = -1;
+              for (let r = 0; r <= n; r++) {
+                let isE = false;
+                if (r < n) {
+                  rp.index = polymer.residueIndexStart + r;
+                  isE = (rp.sstruc === 'e' || rp.sstruc === 'b');
+                }
+                if (isE) {
+                  if (runStart < 0) runStart = r;
+                  continue;
+                }
+                if (runStart >= 0) {
+                  const b = r - 1;
+                  if (b - runStart >= 1) {
+                    const i0 = (b - 1) * m + Math.floor(m / 2);
+                    const i1 = Math.min(size.length - 1, b * m + Math.floor(m / 2));
+                    const S = size[b * m] * HEAD;
+                    const tipRef = (b + 1) * m < size.length ? size[Math.min(size.length - 1, (b + 1) * m)] : size[b * m] * 0.1;
+                    const tip = Math.min(tipRef, S * 0.3);
+                    for (let i = i0; i <= i1; i++) size[i] = S + (tip - S) * ((i - i0) / Math.max(1, i1 - i0));
+                  }
+                  runStart = -1;
+                }
+              }
+            } catch (e) { console.warn('箭頭修補失敗', e); }
+            return out;
+          };
+          return spline;
+        };
+        Cart.prototype.__arrowPatched = true;
+      } catch (e) { console.warn('無法安裝箭頭修補', e); }
+    }
+
+    // Kabsch-Sander DSSP 二級結構判定
+    function computeDSSP(structure) {
+      const R = [];
+      structure.eachResidue(r => {
+        if (!r.isProtein()) return;
+        const at = {};
+        r.eachAtom(a => {
+          const n = a.atomname.trim();
+          if (n === 'N' || n === 'CA' || n === 'C' || n === 'O') at[n] = [a.x, a.y, a.z];
+        });
+        if (at.N && at.CA && at.C && at.O) {
+          R.push({ index: r.index, chain: r.chainIndex, pro: (r.resname || '').trim().toUpperCase() === 'PRO', ...at });
+        }
+      });
+      const n = R.length;
+      const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+      const link = new Array(n).fill(false);
+      for (let i = 0; i < n - 1; i++) {
+        link[i] = R[i].chain === R[i + 1].chain && dist(R[i].C, R[i + 1].N) < 2.5;
+      }
+      const contiguous = (a, b) => {
+        if (a < 0 || b >= n) return false;
+        for (let k = a; k < b; k++) if (!link[k]) return false;
+        return true;
+      };
+
+      for (let i = 1; i < n; i++) {
+        if (!link[i - 1] || R[i].pro) continue;
+        const c = R[i - 1].C, o = R[i - 1].O;
+        const dx = c[0] - o[0], dy = c[1] - o[1], dz = c[2] - o[2];
+        const l = Math.hypot(dx, dy, dz) || 1;
+        R[i].H = [R[i].N[0] + dx / l, R[i].N[1] + dy / l, R[i].N[2] + dz / l];
+      }
+
+      const acc = Array.from({ length: n }, () => new Set());
+      for (let d = 0; d < n; d++) {
+        if (!R[d].H) continue;
+        for (let a = 0; a < n; a++) {
+          if (Math.abs(a - d) < 2) continue;
+          if (dist(R[d].CA, R[a].CA) > 9.0) continue;
+          const rON = dist(R[a].O, R[d].N), rCH = dist(R[a].C, R[d].H);
+          const rOH = dist(R[a].O, R[d].H), rCN = dist(R[a].C, R[d].N);
+          const E = 0.084 * 332 * (1 / rON + 1 / rCH - 1 / rOH - 1 / rCN);
+          if (E < -0.5) acc[d].add(a);
+        }
+      }
+      const hb = (a, d) => a >= 0 && d >= 0 && a < n && d < n && acc[d].has(a);
+
+      const ss = new Array(n).fill('c');
+
+      const markHelix = (turn, ch) => {
+        const t = new Array(n).fill(false);
+        for (let i = 0; i + turn < n; i++) t[i] = contiguous(i, i + turn) && hb(i, i + turn);
+        for (let i = 1; i + turn < n; i++) {
+          if (t[i - 1] && t[i]) for (let k = i; k < i + turn; k++) ss[k] = ch;
+        }
+      };
+      markHelix(5, 'i');
+      markHelix(3, 'g');
+
+      const E = new Array(n).fill(false);
+      const bridges = [];
+      for (let i = 1; i < n - 1; i++) {
+        if (!contiguous(i - 1, i + 1)) continue;
+        for (let j = i + 3; j < n - 1; j++) {
+          if (!contiguous(j - 1, j + 1)) continue;
+          if (dist(R[i].CA, R[j].CA) > 8.0) continue;
+          const par = (hb(i - 1, j) && hb(j, i + 1)) || (hb(j - 1, i) && hb(i, j + 1));
+          const anti = (hb(i, j) && hb(j, i)) || (hb(i - 1, j + 1) && hb(j - 1, i + 1));
+          if (par) bridges.push([i, j, 'p']);
+          if (anti) bridges.push([i, j, 'a']);
+        }
+      }
+      const bset = new Set(bridges.map(b => b.join(',')));
+      bridges.forEach(([i, j, t]) => {
+        const nj = t === 'p' ? j + 1 : j - 1;
+        if (bset.has([i + 1, nj, t].join(',')) || bset.has([i - 1, t === 'p' ? j - 1 : j + 1, t].join(','))) {
+          E[i] = E[j] = true;
+        }
+      });
+      for (let i = 1; i < n - 1; i++) if (!E[i] && E[i - 1] && E[i + 1] && link[i - 1] && link[i]) E[i] = true;
+      for (let i = 0; i < n; i++) if (E[i]) ss[i] = 'e';
+
+      markHelix(4, 'h');
+
+      const tri = ss.map(c => (c === 'h' || c === 'g' || c === 'i') ? 'h' : (c === 'e' ? 'e' : 'c'));
+      const minLen = { h: 4, e: 2 };
+      for (let i = 0; i < n;) {
+        let j = i;
+        while (j < n && tri[j] === tri[i] && (j === i || link[j - 1])) j++;
+        if (tri[i] !== 'c' && (j - i) < minLen[tri[i]]) for (let k = i; k < j; k++) tri[k] = 'c';
+        i = j;
+      }
+      return R.map((r, k) => ({ index: r.index, ss: tri[k] }));
+    }
+
+    function applySecondaryStructure() {
+      if (!appState.component) return;
+      const st = appState.component.structure;
+      const store = st.residueStore;
+      if (!store || !store.sstruc) return;
+      if (!appState.origSS) appState.origSS = new Uint8Array(store.sstruc);
+      if (appState.ssMode === 'file') {
+        store.sstruc.set(appState.origSS);
+        computeStrandEnds();
+        return;
+      }
+      try {
+        const result = computeDSSP(st);
+        st.eachResidue(r => { if (r.isProtein()) store.sstruc[r.index] = 'c'.charCodeAt(0); });
+        result.forEach(({ index, ss }) => { store.sstruc[index] = ss.charCodeAt(0); });
+      } catch (e) {
+        store.sstruc.set(appState.origSS);
+      }
+      computeStrandEnds();
+    }
+
+    // 套用所有表示法（Surface 貼近 PyMOL 質感，小分子固定 Stick，鋅離子縮小比例）
+    function applyAllRepresentations() {
+      if (!appState.component) return;
+      appState.component.removeAllRepresentations();
+
+      const pRep = appState.protStyle;
+      const pColorParams = getColorParams(appState.protColor);
+      const protSele = 'protein and not hydrogen and not (_ZN or :ZN or [ZN] or zinc)';
+
+      // 1. 蛋白質主體 (Cartoon / Licorice / Surface)
+      if (pRep === 'cartoon') {
+        appState.component.addRepresentation('cartoon', {
+          sele: protSele,
+          ...pColorParams,
+          aspectRatio: 5,
+          subdiv: 12,
+          radialSegments: 20,
+          capped: true,
+          smoothSheet: true
+        });
+      } else if (pRep === 'licorice') {
+        appState.component.addRepresentation('licorice', {
+          sele: protSele,
+          ...pColorParams,
+          radius: 0.2,
+          multipleBond: 'off'
+        });
+      } else if (pRep === 'surface') {
+        // PyMOL 風格高光平滑靜電勢表面
+        appState.component.addRepresentation('surface', {
+          sele: protSele,
+          colorScheme: appState.ssSchemeIds.pymol_elec,
+          surfaceType: 'ms',
+          probeRadius: 1.4,
+          scaleFactor: 2.0,
+          smooth: 2,
+          roughness: 0.35,
+          metalness: 0.05,
+          opacity: appState.surfaceOpacity,
+          side: 'front',
+          useWorker: false
+        });
+      }
+
+      // 2. 小分子 (Compound / Ligand)：固定保持 Stick 狀態，採用 PyMOL 亮綠碳骨架 + CPK 雜原子
+      appState.component.addRepresentation('licorice', {
+        sele: 'not protein and not nucleic and not water and not ion and not hydrogen and not (_ZN or :ZN or [ZN] or zinc)',
+        colorScheme: appState.ligandSchemeId,
+        radius: 0.23,
+        multipleBond: 'symmetric'
+      });
+
+      // 3. 鋅離子：使用固定物理離子半徑 (0.75 Å)，避免在表面模式下變成巨球
+      appState.component.addRepresentation('spacefill', {
+        sele: '_ZN or :ZN or [ZN] or zinc',
+        color: '#64748b',
+        radiusType: 'size',
+        radius: 0.75,
+        roughness: 0.3,
+        metalness: 0.35
+      });
+    }
+
+    async function loadPdbFile(url) {
+      showLoading(`載入結構中: ${url}`);
+
+      try {
+        appState.stage.removeAllComponents();
+
+        const comp = await appState.stage.loadFile(url, {
+          defaultRepresentation: false
+        });
+        appState.component = comp;
+        appState.origSS = null;
+
+        // 計算靜電勢顏色表（保留原始 CYM / HIP / HIE / HID 質子化電荷資訊後再正規化殘基名稱）
+        computeElectrostaticSurfaceColors(comp.structure);
+
+        comp.structure.eachResidue(r => {
+          const rn = (r.resname || '').trim().toUpperCase();
+          if (rn === 'CYM') r.resname = 'CYS';
+          if (rn === 'HIE' || rn === 'HID' || rn === 'HIP') r.resname = 'HIS';
+        });
+
+        applySecondaryStructure();
+        applyAllRepresentations();
+
+        comp.autoView(500);
+      } catch (err) {
+        console.error('載入失敗:', err);
+        alert('檔案載入失敗，請確認該檔案是否存在於專案中。');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    async function scanFolderFiles() {
+      const urlParams = new URLSearchParams(window.location.search);
+      const specifiedFile = urlParams.get('file') || urlParams.get('pdb');
+      if (specifiedFile) {
+        dom.fileSelector.innerHTML = `<option value="${specifiedFile}">${specifiedFile}</option>`;
+        loadPdbFile(specifiedFile);
+        return;
+      }
+
+      const hostname = window.location.hostname;
+      const pathname = window.location.pathname.replace(/^\/|\/$/g, '');
+      let found = [];
+
+      if (hostname.endsWith('github.io') && pathname) {
+        const owner = hostname.split('.')[0];
+        const repo = pathname.split('/')[0];
+        try {
+          const res = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents`);
+          if (res.ok) {
+            const data = await res.json();
+            found = data
+              .filter(item => item.type === 'file' && (item.name.endsWith('.pdb') || item.name.endsWith('.pdb.gz')))
+              .map(item => item.name);
+          }
+        } catch (e) {}
+      }
+
+      dom.fileSelector.innerHTML = '';
+      if (found.length > 0) {
+        found.forEach(name => {
+          const opt = document.createElement('option');
+          opt.value = name;
+          opt.textContent = name;
+          dom.fileSelector.appendChild(opt);
+        });
+        loadPdbFile(found[0]);
+      } else {
+        dom.fileSelector.innerHTML = '<option value="" disabled selected>未偵測到結構檔案 (可加 ?file=檔名.pdb)</option>';
+        hideLoading();
+      }
+    }
+
+    function initEvents() {
+      dom.fileSelector.addEventListener('change', (e) => loadPdbFile(e.target.value));
+
+      dom.btnResetView.addEventListener('click', () => {
+        if (appState.component) appState.component.autoView(500);
+      });
+
+      dom.btnToggleRep.addEventListener('click', () => {
+        dom.repModal.classList.toggle('hidden');
+      });
+
+      dom.btnCloseRep.addEventListener('click', () => {
+        dom.repModal.classList.add('hidden');
+      });
+
+      dom.proteinStyleSelect.addEventListener('change', (e) => {
+        appState.protStyle = e.target.value;
+        const isSurface = (appState.protStyle === 'surface');
+
+        if (isSurface) {
+          dom.surfaceOptionsRow.classList.remove('hidden');
+          dom.ssOptionsRow.classList.add('hidden');
+          dom.proteinColorSelect.disabled = true;
+          if (!dom.proteinColorSelect.querySelector('option[value="fixed_elec"]')) {
+            const opt = document.createElement('option');
+            opt.value = 'fixed_elec';
+            opt.textContent = '固定：靜電電荷 (紅/白/藍)';
+            dom.proteinColorSelect.appendChild(opt);
+          }
+          dom.proteinColorSelect.value = 'fixed_elec';
+        } else {
+          dom.surfaceOptionsRow.classList.add('hidden');
+          dom.ssOptionsRow.classList.remove('hidden');
+          dom.proteinColorSelect.disabled = false;
+          const fixedOpt = dom.proteinColorSelect.querySelector('option[value="fixed_elec"]');
+          if (fixedOpt) fixedOpt.remove();
+          dom.proteinColorSelect.value = appState.protColor;
+        }
+        applyAllRepresentations();
+      });
+
+      dom.surfaceOpacitySlider.addEventListener('input', (e) => {
+        appState.surfaceOpacity = parseFloat(e.target.value);
+        dom.surfaceOpacityVal.textContent = `${Math.round(appState.surfaceOpacity * 100)}%`;
+        applyAllRepresentations();
+      });
+
+      dom.proteinColorSelect.addEventListener('change', (e) => {
+        if (e.target.value === 'fixed_elec') return;
+        appState.protColor = e.target.value;
+        applyAllRepresentations();
+      });
+
+      dom.ssModeSelect.addEventListener('change', (e) => {
+        appState.ssMode = e.target.value;
+        applySecondaryStructure();
+        applyAllRepresentations();
+      });
+
+      dom.arrowToggle.addEventListener('change', (e) => {
+        appState.arrowsOn = e.target.checked;
+        applyAllRepresentations();
+      });
+
+      window.addEventListener('keydown', (e) => {
+        if (['INPUT', 'SELECT'].includes(e.target.tagName)) return;
+        if (e.key === 'r' || e.key === 'R') dom.btnResetView.click();
+      });
+    }
+
+    window.addEventListener('load', () => {
+      registerCustomColorSchemes();
+      installArrowPatch();
+
+      appState.stage = new NGL.Stage('viewport', {
+        backgroundColor: '#0b0f19',
+        cameraType: 'perspective',
+        ambientColor: 0xffffff,
+        ambientIntensity: 0.35,
+        lightColor: 0xffffff,
+        lightIntensity: 1.15,
+        clipNear: 0,
+        clipFar: 100,
+        fogNear: 100,
+        fogFar: 100,
+        sampleLevel: 1
+      });
+
+      window.addEventListener('resize', () => appState.stage.handleResize());
+      initEvents();
+      scanFolderFiles();
+    });
+  </script>
+</body>
+</html>
