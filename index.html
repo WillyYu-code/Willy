@@ -14,7 +14,7 @@
     @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Noto+Sans+TC:wght@400;500;700&display=swap');
 
     :root {
-      --vmd-bg: #0b0f19;
+      --vmd-bg: #1c1e26;
       --vmd-panel: rgba(18, 24, 38, 0.94);
       --vmd-border: rgba(56, 189, 248, 0.28);
     }
@@ -51,7 +51,7 @@
     }
   </style>
 </head>
-<body class="w-screen h-screen relative bg-[#0b0f19]">
+<body class="w-screen h-screen relative bg-[#1c1e26]">
 
   <!-- 3D 渲染視窗 -->
   <div id="viewport" class="w-full h-full absolute inset-0 cursor-grab active:cursor-grabbing"></div>
@@ -179,7 +179,8 @@
       ssSchemeIds: null,
       ligandSchemeId: null,
       strandT: new Map(),
-      atomElectrostaticColor: new Map()
+      chargeSources: [],
+      heavyAtoms: []
     };
 
     lucide.createIcons();
@@ -221,6 +222,151 @@
       return { colorScheme: colorVal };
     }
 
+    // 提取蛋白質電荷來源與重原子座標，供 3D 表面網格頂點進行連續平滑內插
+    function extractProteinElectrostaticField(structure) {
+      const sources = [];
+      const heavyAtoms = [];
+
+      structure.eachAtom(a => {
+        if (!a.isProtein()) return;
+        const rn = (a.resname || '').trim().toUpperCase();
+        const an = (a.atomname || '').trim().toUpperCase();
+        const el = (a.element || '').trim().toUpperCase();
+        if (el === 'H') return;
+
+        heavyAtoms.push({ x: a.x, y: a.y, z: a.z });
+
+        // PyMOL vacuum electrostatics 部分電荷權重（含質子化狀態）
+        let q = 0;
+        if (rn === 'ARG') {
+          if (an === 'NH1' || an === 'NH2') q = 0.52;
+          else if (an === 'NE') q = 0.35;
+          else if (an === 'CZ') q = 0.25;
+        } else if (rn === 'LYS') {
+          if (an === 'NZ') q = 1.1;
+          else if (an === 'CE') q = 0.2;
+        } else if (rn === 'HIP') {
+          if (an === 'ND1' || an === 'NE2') q = 0.55;
+        } else if (rn === 'HIS' || rn === 'HID' || rn === 'HIE') {
+          if (an === 'ND1' || an === 'NE2') q = 0.22;
+        } else if (rn === 'ASP') {
+          if (an === 'OD1' || an === 'OD2') q = -0.62;
+          else if (an === 'CG') q = -0.2;
+        } else if (rn === 'GLU') {
+          if (an === 'OE1' || an === 'OE2') q = -0.62;
+          else if (an === 'CD') q = -0.2;
+        } else if (rn === 'CYM') {
+          if (an === 'SG') q = -0.85;
+        } else if (rn === 'GLN' || rn === 'ASN') {
+          if (an === 'OE1' || an === 'OD1') q = -0.26;
+          else if (an === 'NE2' || an === 'ND2') q = 0.26;
+        } else if (rn === 'SER' || rn === 'THR' || rn === 'TYR') {
+          if (an === 'OG' || an === 'OG1' || an === 'OH') q = -0.2;
+        } else if (an === 'O' || an === 'OXT') {
+          q = an === 'OXT' ? -0.7 : -0.22;
+        } else if (an === 'N') {
+          q = 0.22;
+        }
+
+        if (q !== 0) {
+          sources.push({ x: a.x, y: a.y, z: a.z, q });
+        }
+      });
+
+      appState.chargeSources = sources;
+      appState.heavyAtoms = heavyAtoms;
+    }
+
+    // 攔截 NGL Surface 頂點著色器：對每個 3D 表面頂點進行連續靜電勢內插 + 口袋 AO 陰影（完全消除原子鋸齒色塊）
+    function installSmoothElectrostaticSurfacePatch() {
+      try {
+        if (!NGL.Surface || NGL.Surface.prototype.__pymolElecPatched) return;
+        const origGetColor = NGL.Surface.prototype.getColor;
+
+        NGL.Surface.prototype.getColor = function (params) {
+          const isPymolElec = params && params.scheme &&
+            (params.scheme === 'pymol_elec' || String(params.scheme).includes('pymol_elec'));
+
+          if (!isPymolElec || !this.position || appState.chargeSources.length === 0) {
+            return origGetColor.call(this, params);
+          }
+
+          const pos = this.position;
+          const n = pos.length / 3;
+          const color = new Float32Array(pos.length);
+          const sources = appState.chargeSources;
+          const atoms = appState.heavyAtoms;
+          const sLen = sources.length;
+          const aLen = atoms.length;
+
+          const cutoffSq = 13.5 * 13.5;
+          const aoRadiusSq = 6.2 * 6.2;
+
+          for (let i = 0; i < n; i++) {
+            const idx = i * 3;
+            const vx = pos[idx];
+            const vy = pos[idx + 1];
+            const vz = pos[idx + 2];
+
+            // 1. 連續 3D 空間靜電勢場積分（距離平滑衰減，無原子邊界斷層）
+            let pot = 0;
+            for (let j = 0; j < sLen; j++) {
+              const s = sources[j];
+              const dx = vx - s.x;
+              const dy = vy - s.y;
+              const dz = vz - s.z;
+              const d2 = dx * dx + dy * dy + dz * dz;
+              if (d2 < cutoffSq) {
+                const d = Math.sqrt(d2);
+                const w = 1.0 - (d / 13.5);
+                pot += (s.q * w * w) / (d + 1.35);
+              }
+            }
+
+            // 2. 結合口袋/凹槽環境光遮蔽（Ambient Occlusion），還原 PyMOL 口袋內部深邃陰影
+            let neighbors = 0;
+            for (let k = 0; k < aLen; k++) {
+              const a = atoms[k];
+              const dx = vx - a.x;
+              const dy = vy - a.y;
+              const dz = vz - a.z;
+              if (dx * dx + dy * dy + dz * dz < aoRadiusSq) {
+                neighbors++;
+              }
+            }
+            // 口袋深處鄰近原子多，陰影係數降至 ~0.58；凸起暴露區維持 1.0
+            const occlusion = Math.min(1.0, Math.max(0.0, (neighbors - 14) / 36));
+            const shade = 1.0 - occlusion * 0.42;
+
+            // 3. PyMOL 雙曲正切平滑色階映射：深紅 (#EE0000) <-> 純白 (#FFFFFF) <-> 深寶藍 (#0000EE)
+            const v = Math.tanh(pot * 2.35);
+            let r, g, b;
+            if (v < 0) {
+              const t = -v;
+              r = 1.0 - 0.04 * t;
+              g = 1.0 - 0.96 * t;
+              b = 1.0 - 0.96 * t;
+            } else {
+              const t = v;
+              r = 1.0 - 0.96 * t;
+              g = 1.0 - 0.92 * t;
+              b = 1.0 - 0.04 * t;
+            }
+
+            color[idx] = r * shade;
+            color[idx + 1] = g * shade;
+            color[idx + 2] = b * shade;
+          }
+
+          return color;
+        };
+
+        NGL.Surface.prototype.__pymolElecPatched = true;
+      } catch (e) {
+        console.warn('無法安裝平滑靜電勢表面修補:', e);
+      }
+    }
+
     // PyMOL 風格二級結構、表面電荷與小分子亮綠碳配色方案
     function registerCustomColorSchemes() {
       const rgb = c => [(c >> 16) & 255, (c >> 8) & 255, c & 255];
@@ -243,11 +389,9 @@
         };
       };
 
-      // PyMOL 紅-白-藍 靜電電荷配色方案
       const pymolElectrostatic = function () {
-        this.atomColor = function (atom) {
-          const c = appState.atomElectrostaticColor.get(atom.index);
-          return c !== undefined ? c : 0xFFFFFF;
+        this.atomColor = function () {
+          return 0xFFFFFF;
         };
       };
 
@@ -272,92 +416,6 @@
         pymol_elec: NGL.ColormakerRegistry.addScheme(pymolElectrostatic, 'pymol_elec')
       };
       appState.ligandSchemeId = NGL.ColormakerRegistry.addScheme(pymolLigand, 'pymol_ligand');
-    }
-
-    // 計算每個原子的局域靜電勢，還原 PyMOL 乾淨純白中性區與高飽和紅/藍帶電區
-    function computeElectrostaticSurfaceColors(structure) {
-      const colorMap = new Map();
-      const sources = [];
-      const atoms = [];
-
-      structure.eachAtom(a => {
-        if (!a.isProtein()) return;
-        const rn = (a.resname || '').trim().toUpperCase();
-        const an = (a.atomname || '').trim().toUpperCase();
-        const el = (a.element || '').trim().toUpperCase();
-        if (el === 'H') return;
-
-        atoms.push({ idx: a.index, x: a.x, y: a.y, z: a.z });
-
-        // 指派部分電荷（貼近 PyMOL vacuum electrostatics 的電荷權重）
-        let q = 0;
-        if (rn === 'ARG') {
-          if (an === 'NH1' || an === 'NH2' || an === 'NE') q = 0.45;
-        } else if (rn === 'LYS') {
-          if (an === 'NZ') q = 1.0;
-        } else if (rn === 'HIP') {
-          if (an === 'ND1' || an === 'NE2') q = 0.5;
-        } else if (rn === 'HIS' || rn === 'HID' || rn === 'HIE') {
-          if (an === 'ND1' || an === 'NE2') q = 0.15;
-        } else if (rn === 'ASP') {
-          if (an === 'OD1' || an === 'OD2') q = -0.6;
-        } else if (rn === 'GLU') {
-          if (an === 'OE1' || an === 'OE2') q = -0.6;
-        } else if (rn === 'CYM') {
-          if (an === 'SG') q = -0.8;
-        } else if (rn === 'GLN' || rn === 'ASN') {
-          if (an === 'OE1' || an === 'OD1') q = -0.25;
-          else if (an === 'NE2' || an === 'ND2') q = 0.25;
-        } else if (rn === 'SER' || rn === 'THR' || rn === 'TYR') {
-          if (an === 'OG' || an === 'OG1' || an === 'OH') q = -0.2;
-        } else if (rn === 'O' || rn === 'OXT') {
-          q = an === 'OXT' ? -0.7 : -0.22;
-        } else if (rn === 'N') {
-          q = 0.2;
-        }
-
-        if (q !== 0) {
-          sources.push({ x: a.x, y: a.y, z: a.z, q });
-        }
-      });
-
-      const cutoffSq = 10.0 * 10.0;
-      const scaleFactor = 1.65;
-
-      for (let i = 0; i < atoms.length; i++) {
-        const at = atoms[i];
-        let pot = 0;
-
-        for (let j = 0; j < sources.length; j++) {
-          const s = sources[j];
-          const dx = at.x - s.x;
-          const dy = at.y - s.y;
-          const dz = at.z - s.z;
-          const d2 = dx * dx + dy * dy + dz * dz;
-          if (d2 < cutoffSq) {
-            pot += s.q / (Math.sqrt(d2) + 1.2);
-          }
-        }
-
-        // PyMOL 線性色階映射：負電純紅 (#FF0000) <-> 中性純白 (#FFFFFF) <-> 正電純藍 (#0000FF)
-        const v = Math.max(-1, Math.min(1, pot * scaleFactor));
-        let r, g, b;
-        if (v < 0) {
-          const t = -v;
-          r = 255;
-          g = Math.round(255 * (1 - t));
-          b = Math.round(255 * (1 - t));
-        } else {
-          const t = v;
-          r = Math.round(255 * (1 - t));
-          g = Math.round(255 * (1 - t));
-          b = 255;
-        }
-
-        colorMap.set(at.idx, (r << 16) | (g << 8) | b);
-      }
-
-      appState.atomElectrostaticColor = colorMap;
     }
 
     function computeStrandEnds() {
@@ -550,7 +608,7 @@
       computeStrandEnds();
     }
 
-    // 套用所有表示法（Surface 貼近 PyMOL 質感，小分子固定 Stick，鋅離子縮小比例）
+    // 套用所有表示法（還原 PyMOL 分子排除表面 ms 與平滑 3D 頂點漸層著色）
     function applyAllRepresentations() {
       if (!appState.component) return;
       appState.component.removeAllRepresentations();
@@ -582,15 +640,15 @@
           ? { colorScheme: appState.ssSchemeIds.pymol_elec }
           : pColorParams;
 
-        // PyMOL 風格平滑溶劑可及表面
+        // PyMOL 風格分子表面 (ms)：保留寬敞結合口袋、無小尖刺、頂點連續平滑漸層
         appState.component.addRepresentation('surface', {
           sele: protSele,
           ...surfColorConfig,
-          surfaceType: 'sas',
+          surfaceType: 'ms',
           probeRadius: 1.4,
-          scaleFactor: 2.2,
+          scaleFactor: 2.8,
           smooth: 3,
-          roughness: 0.55,
+          roughness: 0.45,
           metalness: 0.0,
           opacity: appState.surfaceOpacity,
           side: 'front',
@@ -602,11 +660,11 @@
       appState.component.addRepresentation('licorice', {
         sele: 'not protein and not nucleic and not water and not ion and not hydrogen and not (_ZN or :ZN or [ZN] or zinc)',
         colorScheme: appState.ligandSchemeId,
-        radius: 0.23,
+        radius: 0.24,
         multipleBond: 'symmetric'
       });
 
-      // 3. 鋅離子：使用固定物理離子半徑 (0.75 Å)，避免在表面模式下變成巨球
+      // 3. 鋅離子：使用固定物理離子半徑 (0.75 Å)
       appState.component.addRepresentation('spacefill', {
         sele: '_ZN or :ZN or [ZN] or zinc',
         color: '#64748b',
@@ -629,8 +687,8 @@
         appState.component = comp;
         appState.origSS = null;
 
-        // 計算靜電勢顏色表（保留原始 CYM / HIP / HIE / HID 質子化電荷資訊後再正規化殘基名稱）
-        computeElectrostaticSurfaceColors(comp.structure);
+        // 提取帶電原子場（保留原始 CYM / HIP / HIE / HID 質子化電荷資訊後再正規化殘基名稱）
+        extractProteinElectrostaticField(comp.structure);
 
         comp.structure.eachResidue(r => {
           const rn = (r.resname || '').trim().toUpperCase();
@@ -776,21 +834,22 @@
     }
 
     window.addEventListener('load', () => {
+      installSmoothElectrostaticSurfacePatch();
       registerCustomColorSchemes();
       installArrowPatch();
 
       appState.stage = new NGL.Stage('viewport', {
-        backgroundColor: '#0b0f19',
+        backgroundColor: '#1c1e26',
         cameraType: 'perspective',
         ambientColor: 0xffffff,
-        ambientIntensity: 0.35,
+        ambientIntensity: 0.32,
         lightColor: 0xffffff,
-        lightIntensity: 1.15,
+        lightIntensity: 1.05,
         clipNear: 0,
         clipFar: 100,
         fogNear: 100,
         fogFar: 100,
-        sampleLevel: 1
+        sampleLevel: 2
       });
 
       window.addEventListener('resize', () => appState.stage.handleResize());
