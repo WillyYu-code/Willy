@@ -105,10 +105,12 @@
         </div>
         <div>
           <label class="block text-[11px] text-slate-400 mb-1">顏色</label>
-          <select id="protein-color-select" class="w-full bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-lg px-2 py-1 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed">
+          <select id="protein-color-select" class="w-full bg-slate-800 border border-slate-700 text-slate-200 text-xs rounded-lg px-2 py-1 focus:outline-none">
             <option value="pymol_ss" selected>二級結構（Helix 紅 / Sheet 黃 / Loop 綠）</option>
             <option value="element">Element CPK</option>
             <option value="residueindex">漸層彩虹 (Rainbow)</option>
+            <option value="#f8fafc">純白 (White)</option>
+            <option value="#94a3b8">淺灰 (Grey)</option>
             <option value="#38bdf8">青藍 (Cyan)</option>
             <option value="#ef4444">紅色 (Red)</option>
             <option value="#22c55e">綠色 (Green)</option>
@@ -118,7 +120,7 @@
 
         <!-- Surface 專屬說明與透明度滑桿 (僅在選擇 Surface 時顯示) -->
         <div id="surface-options-row" class="hidden col-span-2 pt-1.5 border-t border-slate-800/80 space-y-2">
-          <div class="flex items-center justify-between bg-slate-950/70 px-2 py-1.5 rounded-lg border border-slate-800">
+          <div id="elec-legend-box" class="flex items-center justify-between bg-slate-950/70 px-2 py-1.5 rounded-lg border border-slate-800">
             <span class="text-[11px] text-slate-300">PyMOL 靜電勢表面</span>
             <div class="flex items-center space-x-1.5 text-[10px] font-mono-vmd">
               <span class="text-red-400 font-bold">- 負</span>
@@ -193,6 +195,7 @@
       proteinStyleSelect: document.getElementById('protein-style-select'),
       proteinColorSelect: document.getElementById('protein-color-select'),
       surfaceOptionsRow: document.getElementById('surface-options-row'),
+      elecLegendBox: document.getElementById('elec-legend-box'),
       surfaceOpacitySlider: document.getElementById('surface-opacity-slider'),
       surfaceOpacityVal: document.getElementById('surface-opacity-val'),
       ssOptionsRow: document.getElementById('ss-options-row'),
@@ -240,7 +243,7 @@
         };
       };
 
-      // PyMOL 紅-白-藍 靜電電荷配色方案（含口袋凹槽 AO 陰影）
+      // PyMOL 紅-白-藍 靜電電荷配色方案
       const pymolElectrostatic = function () {
         this.atomColor = function (atom) {
           const c = appState.atomElectrostaticColor.get(atom.index);
@@ -271,7 +274,7 @@
       appState.ligandSchemeId = NGL.ColormakerRegistry.addScheme(pymolLigand, 'pymol_ligand');
     }
 
-    // 計算每個原子的局域靜電勢 + 凹槽陰影 (AO)，高度還原 PyMOL 真空靜電表面質感
+    // 計算每個原子的局域靜電勢，還原 PyMOL 乾淨純白中性區與高飽和紅/藍帶電區
     function computeElectrostaticSurfaceColors(structure) {
       const colorMap = new Map();
       const sources = [];
@@ -289,33 +292,28 @@
         // 指派部分電荷（貼近 PyMOL vacuum electrostatics 的電荷權重）
         let q = 0;
         if (rn === 'ARG') {
-          if (an === 'NH1' || an === 'NH2') q = 0.55;
-          else if (an === 'NE') q = 0.35;
-          else if (an === 'CZ') q = 0.25;
+          if (an === 'NH1' || an === 'NH2' || an === 'NE') q = 0.45;
         } else if (rn === 'LYS') {
-          if (an === 'NZ') q = 1.15;
-          else if (an === 'CE') q = 0.2;
+          if (an === 'NZ') q = 1.0;
         } else if (rn === 'HIP') {
-          if (an === 'ND1' || an === 'NE2') q = 0.6;
+          if (an === 'ND1' || an === 'NE2') q = 0.5;
         } else if (rn === 'HIS' || rn === 'HID' || rn === 'HIE') {
-          if (an === 'ND1' || an === 'NE2') q = 0.22;
+          if (an === 'ND1' || an === 'NE2') q = 0.15;
         } else if (rn === 'ASP') {
-          if (an === 'OD1' || an === 'OD2') q = -0.65;
-          else if (an === 'CG') q = -0.2;
+          if (an === 'OD1' || an === 'OD2') q = -0.6;
         } else if (rn === 'GLU') {
-          if (an === 'OE1' || an === 'OE2') q = -0.65;
-          else if (an === 'CD') q = -0.2;
+          if (an === 'OE1' || an === 'OE2') q = -0.6;
         } else if (rn === 'CYM') {
-          if (an === 'SG') q = -0.9;
+          if (an === 'SG') q = -0.8;
         } else if (rn === 'GLN' || rn === 'ASN') {
-          if (an === 'OE1' || an === 'OD1') q = -0.28;
-          else if (an === 'NE2' || an === 'ND2') q = 0.28;
+          if (an === 'OE1' || an === 'OD1') q = -0.25;
+          else if (an === 'NE2' || an === 'ND2') q = 0.25;
         } else if (rn === 'SER' || rn === 'THR' || rn === 'TYR') {
-          if (an === 'OG' || an === 'OG1' || an === 'OH') q = -0.22;
-        } else if (an === 'O' || an === 'OXT') {
-          q = an === 'OXT' ? -0.75 : -0.24;
-        } else if (an === 'N') {
-          q = 0.22;
+          if (an === 'OG' || an === 'OG1' || an === 'OH') q = -0.2;
+        } else if (rn === 'O' || rn === 'OXT') {
+          q = an === 'OXT' ? -0.7 : -0.22;
+        } else if (rn === 'N') {
+          q = 0.2;
         }
 
         if (q !== 0) {
@@ -323,16 +321,13 @@
         }
       });
 
-      const cutoff = 12.0;
-      const cutoffSq = cutoff * cutoff;
-      const aoRadiusSq = 6.5 * 6.5;
-      const scaleFactor = 1.85; // 提高飽和高對比度（深藍/深紅/亮白）
+      const cutoffSq = 10.0 * 10.0;
+      const scaleFactor = 1.65;
 
       for (let i = 0; i < atoms.length; i++) {
         const at = atoms[i];
         let pot = 0;
 
-        // 1. 計算靜電勢
         for (let j = 0; j < sources.length; j++) {
           const s = sources[j];
           const dx = at.x - s.x;
@@ -340,30 +335,12 @@
           const dz = at.z - s.z;
           const d2 = dx * dx + dy * dy + dz * dz;
           if (d2 < cutoffSq) {
-            const d = Math.sqrt(d2) + 0.95;
-            pot += s.q / d;
+            pot += s.q / (Math.sqrt(d2) + 1.2);
           }
         }
 
-        // 2. 計算局部重原子擁擠度（模擬 PyMOL 口袋/溝槽陰影 Ambient Occlusion）
-        let neighbors = 0;
-        for (let k = 0; k < atoms.length; k++) {
-          const other = atoms[k];
-          const dx = at.x - other.x;
-          const dy = at.y - other.y;
-          const dz = at.z - other.z;
-          if (dx * dx + dy * dy + dz * dz < aoRadiusSq) {
-            neighbors++;
-          }
-        }
-        // 鄰近原子越多（位於口袋深處），遮蔽陰影越深（亮度係數 0.62 ~ 1.0）
-        const occlusion = Math.min(1.0, Math.max(0.0, (neighbors - 18) / 42));
-        const shade = 1.0 - occlusion * 0.36;
-
-        // 3. 映射至 PyMOL 高飽和度 紅 (#FF0000) <-> 白 (#FFFFFF) <-> 藍 (#0000FF)
-        const raw = pot * scaleFactor;
-        const v = Math.tanh(raw * 0.85); // 平滑過渡且高電荷區飽和
-
+        // PyMOL 線性色階映射：負電純紅 (#FF0000) <-> 中性純白 (#FFFFFF) <-> 正電純藍 (#0000FF)
+        const v = Math.max(-1, Math.min(1, pot * scaleFactor));
         let r, g, b;
         if (v < 0) {
           const t = -v;
@@ -373,14 +350,9 @@
         } else {
           const t = v;
           r = Math.round(255 * (1 - t));
-          g = Math.round(255 * (1 - t * 0.92));
+          g = Math.round(255 * (1 - t));
           b = 255;
         }
-
-        // 套用口袋立體陰影
-        r = Math.round(r * shade);
-        g = Math.round(g * shade);
-        b = Math.round(b * shade);
 
         colorMap.set(at.idx, (r << 16) | (g << 8) | b);
       }
@@ -606,16 +578,20 @@
           multipleBond: 'off'
         });
       } else if (pRep === 'surface') {
-        // PyMOL 風格高光平滑靜電勢表面
+        const surfColorConfig = (appState.protColor === 'pymol_elec')
+          ? { colorScheme: appState.ssSchemeIds.pymol_elec }
+          : pColorParams;
+
+        // PyMOL 風格平滑溶劑可及表面
         appState.component.addRepresentation('surface', {
           sele: protSele,
-          colorScheme: appState.ssSchemeIds.pymol_elec,
-          surfaceType: 'ms',
+          ...surfColorConfig,
+          surfaceType: 'sas',
           probeRadius: 1.4,
-          scaleFactor: 2.0,
-          smooth: 2,
-          roughness: 0.35,
-          metalness: 0.05,
+          scaleFactor: 2.2,
+          smooth: 3,
+          roughness: 0.55,
+          metalness: 0.0,
           opacity: appState.surfaceOpacity,
           side: 'front',
           useWorker: false
@@ -678,7 +654,11 @@
       const urlParams = new URLSearchParams(window.location.search);
       const specifiedFile = urlParams.get('file') || urlParams.get('pdb');
       if (specifiedFile) {
-        dom.fileSelector.innerHTML = `<option value="${specifiedFile}">${specifiedFile}</option>`;
+        dom.fileSelector.innerHTML = '';
+        const opt = document.createElement('option');
+        opt.value = specifiedFile;
+        opt.textContent = specifiedFile;
+        dom.fileSelector.appendChild(opt);
         loadPdbFile(specifiedFile);
         return;
       }
@@ -738,20 +718,23 @@
         if (isSurface) {
           dom.surfaceOptionsRow.classList.remove('hidden');
           dom.ssOptionsRow.classList.add('hidden');
-          dom.proteinColorSelect.disabled = true;
-          if (!dom.proteinColorSelect.querySelector('option[value="fixed_elec"]')) {
+          if (!dom.proteinColorSelect.querySelector('option[value="pymol_elec"]')) {
             const opt = document.createElement('option');
-            opt.value = 'fixed_elec';
-            opt.textContent = '固定：靜電電荷 (紅/白/藍)';
-            dom.proteinColorSelect.appendChild(opt);
+            opt.value = 'pymol_elec';
+            opt.textContent = 'PyMOL 靜電電荷 (紅/白/藍)';
+            dom.proteinColorSelect.insertBefore(opt, dom.proteinColorSelect.firstChild);
           }
-          dom.proteinColorSelect.value = 'fixed_elec';
+          appState.protColor = 'pymol_elec';
+          dom.proteinColorSelect.value = 'pymol_elec';
+          dom.elecLegendBox.classList.remove('hidden');
         } else {
           dom.surfaceOptionsRow.classList.add('hidden');
           dom.ssOptionsRow.classList.remove('hidden');
-          dom.proteinColorSelect.disabled = false;
-          const fixedOpt = dom.proteinColorSelect.querySelector('option[value="fixed_elec"]');
-          if (fixedOpt) fixedOpt.remove();
+          const elecOpt = dom.proteinColorSelect.querySelector('option[value="pymol_elec"]');
+          if (elecOpt) elecOpt.remove();
+          if (appState.protColor === 'pymol_elec') {
+            appState.protColor = 'pymol_ss';
+          }
           dom.proteinColorSelect.value = appState.protColor;
         }
         applyAllRepresentations();
@@ -764,8 +747,14 @@
       });
 
       dom.proteinColorSelect.addEventListener('change', (e) => {
-        if (e.target.value === 'fixed_elec') return;
         appState.protColor = e.target.value;
+        if (appState.protStyle === 'surface') {
+          if (appState.protColor === 'pymol_elec') {
+            dom.elecLegendBox.classList.remove('hidden');
+          } else {
+            dom.elecLegendBox.classList.add('hidden');
+          }
+        }
         applyAllRepresentations();
       });
 
